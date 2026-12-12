@@ -12,6 +12,10 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### New Features
+
+- Browser extensions for Chrome, Edge and Firefox: the background script, content scripts, popup, options page, side panel and devtools page that `manifest.json` names now show up as entry points, and a `chrome.runtime.sendMessage` or `chrome.tabs.sendMessage` call (or `browser.*`) now links to the `onMessage` listener that answers it, down to the branch that handles that message's `type` or `action`, so `codegraph_explore` can follow a flow from the popup to the background worker and into a content script. Re-index extension projects after upgrading.
+
 ### Fixes
 
 - In TypeScript, an awaited call with type arguments like `await fetchApi<User>("/me")` or `await api.get<T>(url)` now links to the function it calls. Before, the call was dropped, so typed fetch wrappers looked like they had no callers. (#2586)

@@ -67,7 +67,7 @@ export const TIER_SERVER_TO_CLIENT = 'server→client';
 // =============================================================================
 
 /** Index just past the `)` that closes the `(` at `open`, skipping strings; -1 if unbalanced. */
-function closeParen(s: string, open: number): number {
+export function closeParen(s: string, open: number): number {
   let depth = 0;
   for (let i = open; i < s.length; i++) {
     const ch = s[i];
@@ -119,7 +119,7 @@ function templateEnd(s: string, open: number): number {
 }
 
 /** The arguments of the call whose `(` is at `open`, split at depth-0 commas. */
-function argumentsAt(s: string, open: number): string[] | null {
+export function argumentsAt(s: string, open: number): string[] | null {
   const close = closeParen(s, open);
   if (close < 0) return null;
   const inner = s.slice(open + 1, close);
