@@ -237,6 +237,37 @@ export async function onSummarizeClick(text: string) {
     expect(pair(synthesized(g), 'extension-message').sort()).toEqual(['again -> lookup', 'go -> lookup']);
   });
 
+  it('keeps messages inside their own extension and honours addressing and hand-offs', async () => {
+    const rows = synthesized(
+      await index({
+        // Two extensions in one repository, both using the type 'start'.
+        'one/manifest.json': JSON.stringify({ manifest_version: 3, background: { service_worker: 'sw.js' }, action: { default_popup: 'popup.html' } }),
+        'one/popup.html': '<script src="popup.js"></script>',
+        'one/popup.js': `function begin() { chrome.runtime.sendMessage({ type: 'start', target: 'offscreen' }); }\nfunction status() { chrome.runtime.sendMessage({ type: 'status' }); }\n`,
+        'one/sw.js': `function startInWorker() {}\nchrome.runtime.onMessage.addListener((m) => { if (m.type === 'start') startInWorker(); });\n`,
+        // An offscreen document: hears only messages addressed to it, and hands them to a typed handler.
+        'one/offscreen.js': `chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message.target !== 'offscreen') return;
+  handleMessage(message).then(sendResponse);
+  return true;
+});
+async function record() {}
+async function handleMessage(message) {
+  switch (message.type) {
+    case 'start':
+      return record();
+  }
+}
+`,
+        'two/manifest.json': JSON.stringify({ manifest_version: 3, background: { service_worker: 'sw.js' } }),
+        'two/sw.js': `function otherStart() {}\nchrome.runtime.onMessage.addListener((m) => { if (m.type === 'start') otherStart(); });\n`,
+      })
+    );
+    // status reaches nothing: the worker has no 'status' branch, the offscreen handler takes only 'start'
+    // and only when addressed to it.
+    expect(pair(rows, 'extension-message').sort()).toEqual(['begin -> handleMessage', 'begin -> startInWorker']);
+  });
+
   it('reads the hops in plain words', () => {
     const message = describeSynthesizedHop({
       source: 'a',

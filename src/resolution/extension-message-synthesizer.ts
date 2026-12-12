@@ -33,6 +33,11 @@
  *   enclosing function, or the file for a top-level registration — on the
  *   branch's lines. A listener with no guards hands every message to the
  *   functions its body calls.
+ * - A listener that insists on an address (`if (msg.target !== 'offscreen')
+ *   return`) hears only messages carrying it (`{ target: 'offscreen', … }`),
+ *   and a guard-free inline listener that hands the message to a function
+ *   which picks types (`handleMessage(message)` → `switch (message.type)`)
+ *   reaches it only for a type that function picks.
  * - A sender whose message has no readable key reaches only named listeners and
  *   guard-free inline ones: it cannot pick a branch.
  *
@@ -40,7 +45,9 @@
  * extension's pages, never to a content script, and never back to the frame
  * that sent it; `tabs.sendMessage` is delivered to a tab's content scripts.
  * Where each file runs comes from the manifest (`web-extension.ts`), else from
- * the usual layout; a shared module may run anywhere.
+ * the usual layout; a shared module may run anywhere. A message stays inside
+ * its own extension — the nearest manifest above both files — so a repository
+ * of several extensions never pairs one's sender with another's listener.
  *
  * **Entries.** Each manifest entry's `route` node (`frameworks/web-extension.ts`)
  * gets a `calls` edge to everything its script runs at the top level — calls
@@ -65,7 +72,7 @@ import { isGeneratedFile } from '../extraction/generated-detection';
 import { isTestPath } from '../search/query-utils';
 import { argumentsAt, closeParen } from './tier-synthesizer';
 import { enclosingFn, makeLineAt } from './synth-utils';
-import { extensionEntries, extensionRoles, isExtensionEntryRoute, type ExtensionRole } from './web-extension';
+import { extensionEntries, extensionRoles, extensionScopes, isExtensionEntryRoute, type ExtensionRole } from './web-extension';
 
 const JS_FILE = /\.(?:[cm]?[jt]sx?)$/;
 
@@ -80,6 +87,9 @@ const KEY_FIELDS = 'type|action|cmd|command|method|kind|event|name|request|msg|m
 // Always the first capture group of the expression it is put in: group 1 the quote, group 2 the text.
 const LITERAL = String.raw`(['"\`])([^'"\`$\n]+)\1`;
 const CONSTANT = String.raw`[A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)+|[A-Z][A-Z0-9_]+`;
+/** Fields that address a message to one receiver (`target: 'offscreen'`), not name its type. */
+const ROUTE_FIELDS = 'target|to|recipient|destination|receiver';
+const ROUTE_PROP = new RegExp(String.raw`(?:^\s*|[{,]\s*)['"]?(${ROUTE_FIELDS})['"]?\s*:\s*(['"\`])([^'"\`$\n]+)\2`, 'g');
 const KEY_PROP = new RegExp(String.raw`(?:^\s*|[{,]\s*)['"]?(?:${KEY_FIELDS})['"]?\s*:\s*(?:${LITERAL}|(${CONSTANT}))\s*(?=[,}\n]|$)`);
 
 interface Sender {
@@ -92,6 +102,8 @@ interface Sender {
   /** Normalized discriminator (`lit:X` / `expr:A.B`); null when unreadable. */
   key: string | null;
   display: string | null;
+  /** Addressing fields the message carries (`target` → `offscreen`). */
+  routes: Map<string, string>;
 }
 
 interface Guard {
@@ -110,6 +122,8 @@ interface Listener {
   startLine: number;
   endLine: number;
   guards: Guard[];
+  /** Addressing a listener insists on: `if (msg.target !== 'offscreen') return`. */
+  filters: Map<string, string>;
 }
 
 function normalizeKey(literal: string | undefined, expr: string | undefined): { key: string; display: string } | null {
@@ -121,12 +135,33 @@ function normalizeKey(literal: string | undefined, expr: string | undefined): { 
   return null;
 }
 
-/** The discriminator of a message expression, reading a same-file object binding when it is a name. */
-function messageKey(arg: string | undefined, safe: string): { key: string; display: string } | null {
+/**
+ * The discriminator of a message expression and the addressing fields it
+ * carries, reading a same-file object binding when it is a name.
+ */
+function readMessage(arg: string | undefined, safe: string): { key: string; display: string } | null {
   if (!arg) return null;
   const t = arg.trim();
   const lit = new RegExp('^' + LITERAL + '$').exec(t);
   if (lit) return normalizeKey(lit[2], undefined);
+  const obj = messageObject(t, safe);
+  if (!obj) return null;
+  const m = KEY_PROP.exec(obj.slice(1));
+  return m ? normalizeKey(m[2], m[3]) : null;
+}
+
+function messageRoutes(arg: string | undefined, safe: string): Map<string, string> {
+  const out = new Map<string, string>();
+  const obj = arg ? messageObject(arg.trim(), safe) : null;
+  if (!obj) return out;
+  ROUTE_PROP.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = ROUTE_PROP.exec(obj.slice(1))) !== null) if (!out.has(m[1]!)) out.set(m[1]!, m[3]!);
+  return out;
+}
+
+/** The object literal a message is, or is bound to in this file; null otherwise. */
+function messageObject(t: string, safe: string): string | null {
   let obj: string | null = null;
   if (t.startsWith('{')) obj = t;
   else if (/^[A-Za-z_$][\w$]*$/.test(t)) {
@@ -136,9 +171,7 @@ function messageKey(arg: string | undefined, safe: string): { key: string; displ
       obj = safe.slice(open, Math.min(safe.length, open + 400));
     }
   }
-  if (!obj) return null;
-  const m = KEY_PROP.exec(obj.slice(1));
-  return m ? normalizeKey(m[2], m[3]) : null;
+  return obj;
 }
 
 /** The names a listener's message arrives under: its first parameter, or what it is destructured into. */
@@ -165,13 +198,35 @@ function messageNames(handlerText: string): Set<string> {
   return names;
 }
 
+/** The addressing a handler insists on: `msg.target !== 'offscreen'` / `msg.target === 'offscreen'`. */
+function filtersIn(text: string): Map<string, string> {
+  const out = new Map<string, string>();
+  const names = messageNames(text);
+  if (names.size === 0) return out;
+  const alt = [...names].map((n) => n.replace(/\$/g, '\\$')).join('|');
+  const re = new RegExp(String.raw`\b(?:${alt})\s*\??\.\s*(${ROUTE_FIELDS})\s*[!=]==?\s*(['"\`])([^'"\`$\n]+)\2`, 'g');
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) if (!out.has(m[1]!)) out.set(m[1]!, m[3]!);
+  return out;
+}
+
+/** A named handler's text from its parameter list on. */
+function handlerTextOf(ctx: ResolutionContext, named: Node): string {
+  const text = (ctx.getFileLines?.(named.filePath) ?? ctx.readFile(named.filePath)?.split(/\r?\n/) ?? [])
+    .slice(named.startLine - 1, named.endLine)
+    .join('\n');
+  const own = text.slice(Math.max(0, text.indexOf(named.name) + named.name.length));
+  return own.replace(/^\s*(?::[^=(]*)?=\s*/, '').replace(/^\s*(?:async\s+)?function\b[^(]*/, '');
+}
+
 /** The guards in a handler's text, each with the line it is on. */
 function guardsIn(text: string, startLine: number): Guard[] {
   const names = messageNames(text);
   if (names.size === 0) return [];
   const lineAt = makeLineAt(text, startLine);
   const alt = [...names].map((n) => n.replace(/\$/g, '\\$')).join('|');
-  const ref = String.raw`\b(?:${alt})(?:\s*\??\.\s*[A-Za-z_$][\w$]*|\s*\[\s*['"][\w$]+['"]\s*\])?`;
+  // The message itself, or its discriminator field — `msg.target === 'offscreen'` routes, it does not name a type.
+  const ref = String.raw`\b(?:${alt})(?:\s*\??\.\s*(?:${KEY_FIELDS})\b|\s*\[\s*['"](?:${KEY_FIELDS})['"]\s*\])?(?![\w$]|\s*\??\.)`;
   const guards: Guard[] = [];
   const push = (index: number, literal: string | undefined, expr: string | undefined): void => {
     const k = normalizeKey(literal, expr);
@@ -182,9 +237,10 @@ function guardsIn(text: string, startLine: number): Guard[] {
     const caseRe = new RegExp(String.raw`\bcase\s+(?:${LITERAL}|(${CONSTANT}))\s*:`, 'g');
     while ((m = caseRe.exec(text)) !== null) push(m.index, m[2], m[3]);
   }
-  const lhs = new RegExp(String.raw`${ref}\s*===?\s*(?:${LITERAL}|(${CONSTANT}))`, 'g');
+  // `!==` too: `if (msg.type !== 'X') return;` is how a one-message handler says which it takes.
+  const lhs = new RegExp(String.raw`${ref}\s*[!=]==?\s*(?:${LITERAL}|(${CONSTANT}))`, 'g');
   while ((m = lhs.exec(text)) !== null) push(m.index, m[2], m[3]);
-  const rhs = new RegExp(String.raw`(?:${LITERAL}|(${CONSTANT}))\s*===?\s*${ref}`, 'g');
+  const rhs = new RegExp(String.raw`(?:${LITERAL}|(${CONSTANT}))\s*[!=]==?\s*${ref}`, 'g');
   while ((m = rhs.exec(text)) !== null) push(m.index, m[2], m[3]);
   return guards.sort((a, b) => a.line - b.line);
 }
@@ -218,6 +274,7 @@ function fileNode(ctx: ResolutionContext, file: string): Node | null {
 export async function extensionMessageEdges(queries: QueryBuilder, ctx: ResolutionContext, onYield: MaybeYield): Promise<Edge[]> {
   const entries = extensionEntries(ctx);
   const roleOf = extensionRoles(entries);
+  const scopeOf = extensionScopes(entries);
   const senders: Sender[] = [];
   const listeners: Listener[] = [];
   let scanned = 0;
@@ -245,7 +302,7 @@ export async function extensionMessageEdges(queries: QueryBuilder, ctx: Resoluti
       const line = lineOf(m.index);
       const source = enclosingFn(nodes, line) ?? fileN;
       if (!source) continue;
-      const k = messageKey(msgArg, safe);
+      const k = readMessage(msgArg, safe);
       senders.push({
         source,
         file,
@@ -255,6 +312,7 @@ export async function extensionMessageEdges(queries: QueryBuilder, ctx: Resoluti
         api,
         key: k?.key ?? null,
         display: k?.display ?? null,
+        routes: messageRoutes(msgArg, safe),
       });
     }
 
@@ -269,12 +327,17 @@ export async function extensionMessageEdges(queries: QueryBuilder, ctx: Resoluti
       if (name) {
         const named = namedHandler(ctx, file, name[1]!);
         if (!named) continue;
-        const text = (ctx.getFileLines?.(named.filePath) ?? ctx.readFile(named.filePath)?.split(/\r?\n/) ?? [])
-          .slice(named.startLine - 1, named.endLine)
-          .join('\n');
-        const own = text.slice(Math.max(0, text.indexOf(named.name) + named.name.length));
-        const handlerText = own.replace(/^\s*(?::[^=(]*)?=\s*/, '').replace(/^\s*(?:async\s+)?function\b[^(]*/, '');
-        listeners.push({ file, line, named, owner: null, startLine: named.startLine, endLine: named.endLine, guards: guardsIn(handlerText, named.startLine) });
+        const handlerText = handlerTextOf(ctx, named);
+        listeners.push({
+          file,
+          line,
+          named,
+          owner: null,
+          startLine: named.startLine,
+          endLine: named.endLine,
+          guards: guardsIn(handlerText, named.startLine),
+          filters: filtersIn(handlerText),
+        });
         continue;
       }
       if (!/^(?:async\s*)?(?:\(|function\b|[A-Za-z_$][\w$]*\s*=>)/.test(arg)) continue;
@@ -290,6 +353,7 @@ export async function extensionMessageEdges(queries: QueryBuilder, ctx: Resoluti
         startLine,
         endLine,
         guards: guardsIn(arg, startLine),
+        filters: filtersIn(arg),
       });
     }
   }
@@ -311,11 +375,28 @@ export async function extensionMessageEdges(queries: QueryBuilder, ctx: Resoluti
       for (const e of callsOf(owner)) if (e.line! >= from && e.line! <= to && !out.includes(e.target)) out.push(e.target);
       return out;
     };
+    const guardsByNode = new Map<string, Guard[]>();
+    const calleeGuards = (id: string): Guard[] => {
+      let hit = guardsByNode.get(id);
+      if (!hit) {
+        const node = queries.getNodeById(id);
+        hit = node && (node.kind === 'function' || node.kind === 'method') ? guardsIn(handlerTextOf(ctx, node), node.startLine) : [];
+        guardsByNode.set(id, hit);
+      }
+      return hit;
+    };
     /** What a listener does with `key` (null: a message with no readable key). */
     const targetsFor = (l: Listener, key: string | null): string[] => {
       if (l.named) return l.guards.length === 0 || (key !== null && l.guards.some((g) => g.key === key)) ? [l.named.id] : [];
       if (!l.owner) return [];
-      if (l.guards.length === 0) return callsOn(l.owner, l.startLine, l.endLine);
+      if (l.guards.length === 0) {
+        // A guard-free inline listener hands the message on (`handleMessage(message)`):
+        // a function it calls that picks message types must pick this one.
+        return callsOn(l.owner, l.startLine, l.endLine).filter((t) => {
+          const guards = calleeGuards(t);
+          return guards.length === 0 || (key !== null && guards.some((g) => g.key === key));
+        });
+      }
       if (key === null) return [];
       const out: string[] = [];
       for (let i = 0; i < l.guards.length; i++) {
@@ -344,8 +425,10 @@ export async function extensionMessageEdges(queries: QueryBuilder, ctx: Resoluti
     for (const s of senders) {
       const from = role(s.file);
       const reached: Array<{ target: string; listener: Listener }> = [];
+      const scope = scopeOf(s.file);
       for (const l of listeners) {
-        if (l.file === s.file) continue;
+        if (l.file === s.file || scopeOf(l.file) !== scope) continue;
+        if ([...l.filters].some(([field, value]) => s.routes.get(field) !== value)) continue;
         const to = role(l.file);
         if (s.api === 'runtime' && to === 'content') continue;
         if (s.api === 'tabs' && to !== null && to !== 'content') continue;

@@ -99,7 +99,11 @@ the template rather than only inside its block.
 | each entry route → what its script runs at the top level (`extension-entry`, the route stands in as an inline handler) | `extension-message-synthesizer.ts` | same |
 | `chrome.runtime.sendMessage` / `chrome.tabs.sendMessage` (and `browser.*`) → the `runtime.onMessage` listener: a named listener itself, an inline one's matching branch's callees (`extension-message`, keyed on `type`/`action`/… or a constant like `MessageType.X`) | same | same |
 
-Validated only on fixtures so far — no real-repo A/B yet. Not modelled:
+Deterministic check on GoogleChrome/chrome-extensions-samples (2026-12-12, 105
+manifests in one repo): 139 entry routes, 15 message edges, each read against
+its source and correct; before per-extension scoping and the `target` /
+hand-off checks it was 132, almost all cross-extension. No agent A/B yet.
+Not modelled:
 `runtime.connect` / `port.postMessage` long-lived ports, `onMessageExternal`,
 a handler table dispatched by `handlers[msg.type]`, a message key that is a
 constant on one side and its literal value on the other, and framework

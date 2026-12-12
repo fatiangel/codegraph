@@ -231,6 +231,26 @@ export function extensionRoles(entries: readonly ExtensionEntry[]): (file: strin
   };
 }
 
+/**
+ * Which extension a file belongs to: the root of the nearest manifest above it
+ * (the manifest's directory, or its parent when the manifest sits in the
+ * static-assets folder, `public/` or `static/`). Null when no manifest is
+ * above it. A repository of several extensions keeps each one's messages to
+ * itself.
+ */
+export function extensionScopes(entries: readonly ExtensionEntry[]): (file: string) => string | null {
+  const roots = new Set<string>();
+  for (const e of entries) {
+    const dir = dirOf(e.manifest);
+    roots.add(/(?:^|\/)(?:public|static)$/.test(dir) ? dirOf(dir) : dir);
+  }
+  const sorted = [...roots].sort((a, b) => b.length - a.length);
+  return (file: string) => {
+    for (const root of sorted) if (root === '' || file.startsWith(root + '/')) return root;
+    return null;
+  };
+}
+
 /** True for the route nodes `frameworks/web-extension.ts` makes. */
 export function isExtensionEntryRoute(node: { kind: string; id: string; filePath: string }): boolean {
   return node.kind === 'route' && node.id.startsWith(`route:${node.filePath}:1:extension:`);
