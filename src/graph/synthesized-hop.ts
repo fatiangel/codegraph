@@ -57,6 +57,15 @@ export function describeSynthesizedHop(edge: Edge | null | undefined): Synthesiz
       const direction = m.tier === 'client→server' ? ' → server' : m.tier === 'server→client' ? ' → client' : '';
       return hop(`${what} ${quoted(m.event, 'an event')}`, direction);
     }
+    case 'extension-message': {
+      // A browser extension's `chrome.runtime.sendMessage` / `tabs.sendMessage`
+      // onto the `onMessage` listener (or its branch) that answers it.
+      const tier = typeof m.tier === 'string' ? ` ${m.tier.replace('→', ' → ').replace(/_/g, ' ')}` : '';
+      return hop(`extension message ${quoted(m.event, 'a message')}`, tier);
+    }
+    case 'extension-entry':
+      // The manifest names the script; the browser runs it.
+      return hop(`extension ${m.entry ? String(m.entry) : 'entry'} runs`, ' — started by the browser from the manifest');
     case 'event-emitter':
       return hop(`event ${quoted(m.event, 'an event')}`);
     case 'react-render':

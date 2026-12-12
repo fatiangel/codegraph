@@ -91,6 +91,28 @@ the template rather than only inside its block.
 
 ---
 
+## Browser extensions — entry points and messages (routes, no navigation)
+
+| Fact | Produced by | Tests |
+|---|---|---|
+| `route` nodes `extension background` / `extension popup` / `extension content script <matches>` / `options` / `side panel` / `devtools`, one in each script `manifest.json` names (MV2 and MV3; an HTML page is followed through its `<script src>`) | `frameworks/web-extension.ts` (`crossFileNodes`), manifest reading in `web-extension.ts` | `web-extension.test.ts` |
+| each entry route → what its script runs at the top level (`extension-entry`, the route stands in as an inline handler) | `extension-message-synthesizer.ts` | same |
+| `chrome.runtime.sendMessage` / `chrome.tabs.sendMessage` (and `browser.*`) → the `runtime.onMessage` listener: a named listener itself, an inline one's matching branch's callees (`extension-message`, keyed on `type`/`action`/… or a constant like `MessageType.X`) | same | same |
+
+Deterministic check on GoogleChrome/chrome-extensions-samples (2026-12-12, 105
+manifests in one repo): 139 entry routes, 15 message edges, each read against
+its source and correct; before per-extension scoping and the `target` /
+hand-off checks it was 132, almost all cross-extension. No agent A/B yet.
+Not modelled:
+`runtime.connect` / `port.postMessage` long-lived ports, `onMessageExternal`,
+a handler table dispatched by `handlers[msg.type]`, a message key that is a
+constant on one side and its literal value on the other, and framework
+conventions with no `manifest.json` in the source tree (WXT `entrypoints/`,
+Plasmo `background.ts` / `contents/`) — there the usual layout still gives the
+message direction, but no entry routes are made. The manifest is not an
+indexed file, so an edit to it alone is picked up at the next sync that
+changes a script. No `navigates` edges: an extension has no Screens picture.
+
 ## What is left
 
 Ordered by cost-to-value. Each row says what is missing, not merely that

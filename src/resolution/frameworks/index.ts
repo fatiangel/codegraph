@@ -36,6 +36,7 @@ import { expoRouterResolver } from './expo-router';
 import { fabricViewResolver } from './fabric';
 import { cicsResolver } from './cics';
 import { terraformResolver } from './terraform';
+import { webExtensionResolver } from './web-extension';
 
 /**
  * All registered framework resolvers
@@ -64,6 +65,8 @@ const FRAMEWORK_RESOLVERS: FrameworkResolver[] = [
   vueRouterResolver,
   angularRouterResolver,
   astroResolver,
+  // Browser extensions — manifest.json background / content scripts / popup → route nodes
+  webExtensionResolver,
   // Python
   djangoResolver,
   flaskResolver,
